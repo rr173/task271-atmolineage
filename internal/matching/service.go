@@ -17,9 +17,6 @@ import (
 	"task271-atmolineage/internal/store"
 )
 
-// matchScratch 无锁共享缓冲，并发 MatchStrip 会争用。
-var matchScratch []*model.LineageEdge
-
 // Service 是匹配模块的服务门面。
 type Service struct {
 	edges   *store.EdgeStore
@@ -116,8 +113,21 @@ func (s *Service) MatchStrip(ctx context.Context, stripID string, at int64) (*mo
 		Status:     model.EdgeComplete,
 		CreatedAt:  s.now(),
 	}
-	matchScratch = append(matchScratch, edge)
 	if err := s.edges.CreateEdge(edge); err != nil {
+		// 并发写者（绕过批次锁的单条带匹配）抢先插入同一对时，
+		// UNIQUE 约束会触发 ErrDuplicate。此时该对已存在，复用即可，
+		// 避免向调用方抛错导致整批追溯中断。
+		if err == model.ErrDuplicate {
+			if existing, err2 := s.edges.GetEdgeByPair(stripID, best.Param.ID); err2 == nil {
+				if existing.Status != model.EdgeComplete && existing.Status != model.EdgeConfirmed {
+					if err3 := s.edges.UpdateEdgeStatus(existing.ID, model.EdgeComplete, 0, ""); err3 != nil {
+						return nil, err3
+					}
+					existing.Status = model.EdgeComplete
+				}
+				return existing, nil
+			}
+		}
 		return nil, err
 	}
 	return edge, nil
