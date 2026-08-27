@@ -75,13 +75,14 @@ func (a *App) DB() *store.DB { return a.stats }
 // WithBatchLock 包住批次关键操作：单产品谱系合并串行，
 // 条带导入等只读/独立操作可并行。防止并发追溯与参数隔离
 // 导致谱系边状态竞争。
+//
+// 无论 fn 成功还是返回错误（含 ctx 取消/超时），都必须归还
+// 批次锁许可，否则该批次的下一次 WithBatchLock 会永久阻塞，
+// 产品批次无法再开始新的追溯。
 func (a *App) WithBatchLock(batchID string, fn func() error) error {
 	unlock := a.locker.lock(batchID)
-	err := fn()
-	if err == nil {
-		unlock()
-	}
-	return err
+	defer unlock()
+	return fn()
 }
 
 // TraceBatch 执行完整追溯流水线（幂等，可重复执行）：
