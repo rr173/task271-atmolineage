@@ -88,10 +88,16 @@ func (a *App) WithBatchLock(batchID string, fn func() error) error {
 //  4. 对已匹配条带执行不确定性传播；
 //
 // 返回 (匹配条带数, 传播条带数, 错误)。全程持有批次锁。
+//
+// 取消传播：沿用调用方 ctx，客户端断开（ctx 取消）后立即中止，
+// 已取消则不落库任何条带；逐条带循环在各条带落库前检查 ctx，
+// 断开后剩余条带不再写入谱系。
 func (a *App) TraceBatch(ctx context.Context, batchID string) (int, int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
 	var matched, propagated int
 	err := a.WithBatchLock(batchID, func() error {
-		ctx = context.Background()
 		if _, err := a.Atmos.ConvergeStatuses(ctx, a.now()); err != nil {
 			return err
 		}

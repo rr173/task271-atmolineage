@@ -121,6 +121,9 @@ func (s *Service) MatchStrip(ctx context.Context, stripID string, at int64) (*mo
 
 // MatchBatch 对批次下全部未匹配条带执行匹配。
 // 单批次串行执行；返回 (匹配边数, 无候选条带数, 错误)。
+//
+// 取消传播：每条带匹配前检查 ctx；客户端断开后立即中止，
+// 已取消则不写谱系边、不推进条带状态，剩余条带不再处理。
 func (s *Service) MatchBatch(ctx context.Context, batchID string, at int64) (int, int, error) {
 	strips, err := s.strips.ListStripsByBatch(batchID)
 	if err != nil {
@@ -130,6 +133,9 @@ func (s *Service) MatchBatch(ctx context.Context, batchID string, at int64) (int
 	for _, st := range strips {
 		if st.Status == model.StripMatched || st.Status == model.StripTraced || st.Status == model.StripVerified {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return matched, noCandidate, err
 		}
 		edge, err := s.MatchStrip(ctx, st.ID, at)
 		if err != nil {

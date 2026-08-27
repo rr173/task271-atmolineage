@@ -91,6 +91,9 @@ func (s *Service) PropagateStrip(ctx context.Context, stripID string) (*model.Pr
 
 // PropagateBatch 对批次下全部已匹配条带执行传播。
 // 返回处理的条带数。单批次串行，避免同一条带传播竞争。
+//
+// 取消传播：每条带传播前检查 ctx；客户端断开后立即中止，
+// 已取消则不写误差项、不推进条带状态，剩余条带不再处理。
 func (s *Service) PropagateBatch(ctx context.Context, batchID string) (int, error) {
 	strips, err := s.strips.ListStripsByBatch(batchID)
 	if err != nil {
@@ -100,6 +103,9 @@ func (s *Service) PropagateBatch(ctx context.Context, batchID string) (int, erro
 	for _, st := range strips {
 		if st.Status != model.StripMatched {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return count, err
 		}
 		if _, err := s.PropagateStrip(ctx, st.ID); err != nil {
 			return count, err

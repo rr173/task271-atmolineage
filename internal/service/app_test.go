@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -158,6 +159,81 @@ func TestEndToEndLineageFlow(t *testing.T) {
 	}
 	if rep.OK {
 		t.Error("selfcheck must be false with broken edges and no snapshot")
+	}
+}
+
+// TestTraceBatchCancelStopsPipeline 回归：客户端断开（ctx 取消）后，
+// 追溯流水线必须立即中止，已取消则不再落库任何条带——
+// 其余条带不得继续写进谱系（取消传播生效）。
+func TestTraceBatchCancelStopsPipeline(t *testing.T) {
+	ctx := context.Background()
+	app, _ := newTestApp(t)
+	now := int64(1_760_000_000_000)
+
+	// 批次 + 两条带（覆盖同一子区域，便于都能命中同一参数）。
+	batch, err := app.Batches.CreateBatch(ctx, product.BatchInput{
+		Code: "CANCEL-001", Sensor: "SENTINEL-2", Region: "test",
+		BBox:      model.BBox{MinLon: 110, MaxLon: 116, MinLat: 28, MaxLat: 34},
+		StartTime: now - 86_400_000, EndTime: now + 86_400_000, CRS: model.CRSEPSG4326,
+	})
+	if err != nil {
+		t.Fatalf("create batch: %v", err)
+	}
+	for _, code := range []string{"C1", "C2"} {
+		if _, _, err := app.Batches.ImportStrip(ctx, product.StripInput{
+			BatchID: batch.ID, StripCode: code, Sensor: "SENTINEL-2", OrbitNo: 1,
+			BBox:       model.BBox{MinLon: 110, MaxLon: 112, MinLat: 28, MaxLat: 30},
+			AcquiredAt: now - 1_800_000, CRS: model.CRSEPSG4326, CloudCoverPct: 2,
+		}); err != nil {
+			t.Fatalf("import strip %s: %v", code, err)
+		}
+	}
+	// 两条带都能命中的水汽参数。
+	if _, _, err := app.Atmos.ImportParameter(ctx, atmos.ParameterInput{
+		ParamCode: "WV-CANCEL", ParamType: model.ParamTypeWV, SourceProduct: "GFS", Version: "v1",
+		ValidFrom: now - 3_600_000, ValidTo: now + 86_400_000,
+		BBox:      model.BBox{MinLon: 110, MaxLon: 112, MinLat: 28, MaxLat: 30},
+		CRS:       model.CRSEPSG4326, WVValue: 2.1, WVUncertainty: 0.02,
+	}); err != nil {
+		t.Fatalf("import WV: %v", err)
+	}
+	if _, err := app.Batches.BeginTrace(ctx, batch.ID); err != nil {
+		t.Fatalf("begin trace: %v", err)
+	}
+
+	// 客户端断开：取消 ctx 后再追溯，应立即返回 context.Canceled，
+	// 且不落库任何条带（无谱系边、无误差项、条带仍为 imported）。
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	matched, propagated, err := app.TraceBatch(cancelCtx, batch.ID)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("trace with cancelled ctx: err = %v, want context.Canceled", err)
+	}
+	if matched != 0 || propagated != 0 {
+		t.Fatalf("trace counts = %d/%d, want 0/0 after cancel", matched, propagated)
+	}
+
+	strips, err := app.strips.ListStripsByBatch(batch.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range strips {
+		if st.Status != model.StripImported {
+			t.Fatalf("strip %s status = %s, want imported (not persisted)", st.StripCode, st.Status)
+		}
+	}
+	// 全库无谱系边、无误差项：断开后未继续落库。
+	edges, err := app.edges.ListAllEdges()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(edges) != 0 {
+		t.Fatalf("expected no lineage edges after cancel, got %d", len(edges))
+	}
+
+	// 用未取消的 ctx 重跑可正常追溯，证明取消只是中止而非破坏状态。
+	if _, _, err := app.TraceBatch(ctx, batch.ID); err != nil {
+		t.Fatalf("trace after re-run: %v", err)
 	}
 }
 
