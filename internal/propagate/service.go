@@ -56,7 +56,13 @@ func (s *Service) PropagateStrip(ctx context.Context, stripID string) (*model.Pr
 	}
 	out := &model.PropagationOutput{StripID: stripID}
 	for _, e := range active {
-		p, _ := s.params.GetParameter(e.ParamID)
+		p, err := s.params.GetParameter(e.ParamID)
+		if err != nil {
+			// 参数记录丢失（被删除/ID 失效）时直接返回未找到错误，
+			// 而非对 nil 指针解引用导致崩溃。
+			return nil, fmt.Errorf("%w: parameter %s referenced by edge %s",
+				model.ErrNotFound, e.ParamID, e.ID)
+		}
 		it := &model.UncertaintyItem{
 			ID:               s.newID(),
 			StripID:          stripID,
