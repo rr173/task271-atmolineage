@@ -53,32 +53,14 @@ func (s *Service) freezeEdges(ctx context.Context, snap *model.LineageSnapshot) 
 }
 
 // FrozenEdges 读取快照冻结的全部边记录。
+// 必须只读冻结副本（snapshot_edges），绝不回查实时 lineage_edges/
+// parameters：快照发布后即冻结当时的参数基准，后续参数版本更换、
+// 边替代或断裂都不会改变已发布快照的内容，保证产品谱系可追溯。
 func (s *Service) FrozenEdges(ctx context.Context, snapshotID string) ([]*model.SnapshotEdge, error) {
-	snap, err := s.snapshots.GetSnapshot(snapshotID)
-	if err != nil {
+	if _, err := s.snapshots.GetSnapshot(snapshotID); err != nil {
 		return nil, err
 	}
-	edges, err := s.edges.ListActiveEdgesByBatch(snap.BatchID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*model.SnapshotEdge, 0, len(edges))
-	for _, e := range edges {
-		strip, err := s.strips.GetStrip(e.StripID)
-		if err != nil {
-			return nil, err
-		}
-		param, err := s.params.GetParameter(e.ParamID)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, &model.SnapshotEdge{
-			SnapshotID: snap.ID, EdgeID: e.ID, StripCode: strip.StripCode,
-			ParamCode: param.ParamCode, ParamType: param.ParamType, ParamVersion: param.Version,
-			EdgeStatus: e.Status, MatchScore: e.MatchScore,
-		})
-	}
-	return out, nil
+	return s.snapshots.ListSnapshotEdges(snapshotID)
 }
 
 // Trace 查询某条带在给定快照版本中的参数谱系。
