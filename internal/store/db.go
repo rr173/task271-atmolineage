@@ -152,6 +152,7 @@ CREATE TABLE IF NOT EXISTS uncertainty_items (
 	created_at         INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_unc_strip ON uncertainty_items(strip_id);
+CREATE INDEX IF NOT EXISTS idx_unc_edge ON uncertainty_items(edge_id);
 
 CREATE TABLE IF NOT EXISTS lineage_snapshots (
 	id            TEXT PRIMARY KEY,

@@ -70,6 +70,15 @@ func (s *UncertaintyStore) DeleteByStrip(stripID string) error {
 	return err
 }
 
+// DeleteByEdge 删除绑定到给定谱系边的误差项。
+// 当一条边被置为断裂/替代（参数隔离时）调用：
+// 该参数的贡献不应再出现在不确定度报告中。
+// 按边而非整条带删除，可保留同条带下仍有效边的贡献。
+func (s *UncertaintyStore) DeleteByEdge(edgeID string) error {
+	_, err := s.db.sql.Exec(`DELETE FROM uncertainty_items WHERE edge_id = ?`, edgeID)
+	return err
+}
+
 // CountByStrip 统计条带下误差项数量。
 func (s *UncertaintyStore) CountByStrip(stripID string) (int, error) {
 	var n int

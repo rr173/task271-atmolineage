@@ -257,3 +257,60 @@ func seedTracedBatch(t *testing.T, app *App, code string) seededBatch {
 	return seededBatch{batch: batch, x1: x1, y1: y1, wv: wv, aod: aod}
 }
 
+// TestIsolateClearsUncertaintyItems 验证隔离一条气溶胶参数后，
+// 不确定度报告不再计入该参数的贡献，总值回落到基准。
+// 回归点：此前边虽断裂，误差项仍残留，报告与总值不变。
+func TestIsolateClearsUncertaintyItems(t *testing.T) {
+	ctx := context.Background()
+	app, _ := newTestApp(t)
+	sb := seedTracedBatch(t, app, "ISO-001")
+
+	// 隔离前：Y1（AOD 区）报告应恰好含一条 AOD 误差项。
+	rep0, err := app.Propagate.ReportForStrip(ctx, sb.y1.ID)
+	if err != nil {
+		t.Fatalf("report before isolate: %v", err)
+	}
+	if len(rep0.Items) != 1 || rep0.Items[0].ParamType != model.ParamTypeAOD {
+		t.Fatalf("Y1 items before isolate = %+v, want 1 AOD", rep0.Items)
+	}
+	total0 := rep0.Total
+
+	// 隔离 AOD → 其边断裂，贡献应被清理。
+	if _, err := app.IsolateWithLock(ctx, sb.aod.ID, "isolate aod"); err != nil {
+		t.Fatalf("isolate: %v", err)
+	}
+
+	edgesY, err := app.StripEdges(ctx, sb.y1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(edgesY) != 1 || edgesY[0].Status != model.EdgeBroken {
+		t.Fatalf("Y1 edge after isolate = %+v, want broken", edgesY)
+	}
+
+	rep1, err := app.Propagate.ReportForStrip(ctx, sb.y1.ID)
+	if err != nil {
+		t.Fatalf("report after isolate: %v", err)
+	}
+	if len(rep1.Items) != 0 {
+		t.Fatalf("Y1 items after isolate = %+v, want 0 (stale contribution not cleaned)", rep1.Items)
+	}
+	// 总值应回落到仅含传感器噪声 + 模型残差的基准。
+	baseline := model.TotalUncertainty(nil)
+	if d := rep1.Total - baseline; d > 1e-12 || d < -1e-12 {
+		t.Fatalf("Y1 total after isolate = %v, want baseline %v", rep1.Total, baseline)
+	}
+	if d := rep1.Total - total0; d > -1e-12 {
+		t.Fatalf("total unchanged after isolate: before=%v after=%v (stale contribution still summed)", total0, rep1.Total)
+	}
+
+	// X1（WV 区）未受影响，其误差项与总值应保持不变。
+	repX, err := app.Propagate.ReportForStrip(ctx, sb.x1.ID)
+	if err != nil {
+		t.Fatalf("X1 report: %v", err)
+	}
+	if len(repX.Items) != 1 || repX.Items[0].ParamType != model.ParamTypeWV {
+		t.Fatalf("X1 items after isolate = %+v, want 1 WV (isolate must be edge-scoped)", repX.Items)
+	}
+}
+

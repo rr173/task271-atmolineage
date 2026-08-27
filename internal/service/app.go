@@ -118,7 +118,8 @@ func (a *App) TraceBatch(ctx context.Context, batchID string) (int, int, error) 
 // IsolateParameter 隔离异常参数并修复谱系：
 //  1. 参数置为 excluded（附原因）；
 //  2. 引用它的候选/完整边全部置为断裂（替代链断裂检测）；
-//  3. 受影响的已匹配/已追溯条带回退为 imported，等待重新匹配。
+//  3. 删除这些断裂边遗留的误差项，使不确定度报告不再计入该参数贡献；
+//  4. 受影响的已匹配/已追溯条带回退为 imported，等待重新匹配。
 //
 // 返回受影响条带数。调用方应在其批次锁上下文中执行。
 func (a *App) IsolateParameter(ctx context.Context, paramID, reason string) (int, error) {
@@ -134,9 +135,18 @@ func (a *App) IsolateParameter(ctx context.Context, paramID, reason string) (int
 	}
 	stripIDs := map[string]bool{}
 	for _, e := range edges {
-		if e.ParamID == paramID && (e.Status == model.EdgeBroken || e.Status == model.EdgeReplaced) {
-			stripIDs[e.StripID] = true
+		if e.ParamID != paramID {
+			continue
 		}
+		if e.Status != model.EdgeBroken && e.Status != model.EdgeReplaced {
+			continue
+		}
+		// 边已断裂/替代：其遗留误差项仍在报告里计入该参数贡献，
+		// 需删除，使总不确定度随即收敛。
+		if err := a.items.DeleteByEdge(e.ID); err != nil {
+			return 0, err
+		}
+		stripIDs[e.StripID] = true
 	}
 	affected := 0
 	for sid := range stripIDs {
