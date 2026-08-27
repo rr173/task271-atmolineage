@@ -7,6 +7,54 @@ import (
 	"task271-atmolineage/internal/model"
 )
 
+func TestListActiveExcludesExcludedParameter(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "active.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	params := NewParameterStore(db)
+	now := int64(1_760_000_000_000)
+	bbox := model.BBox{MinLon: 110, MaxLon: 116, MinLat: 28, MaxLat: 34}
+
+	mk := func(id, code, status string) *model.AtmosParameter {
+		return &model.AtmosParameter{
+			ID: id, ParamCode: code, ParamType: model.ParamTypeAOD, SourceProduct: "GFS", Version: "v1",
+			ValidFrom: now - 1000, ValidTo: now + 1000, BBox: bbox, CRS: model.CRSEPSG4326,
+			AODValue: 0.1, AODUncertainty: 0.01, Status: status, CreatedAt: now,
+		}
+	}
+	for _, p := range []*model.AtmosParameter{
+		mk("raw", "RAW-AOD", model.ParamRaw),
+		mk("matched", "MATCHED-AOD", model.ParamMatched),
+		mk("excluded", "EXCLUDED-AOD", model.ParamExcluded),
+		mk("expired", "EXPIRED-AOD", model.ParamExpired),
+		mk("mismatch", "MISMATCH-AOD", model.ParamSpatialMismatch),
+	} {
+		if err := params.CreateParameter(p); err != nil {
+			t.Fatalf("create %s: %v", p.ID, err)
+		}
+	}
+
+	got, err := params.ListActiveParameters(now)
+	if err != nil {
+		t.Fatalf("ListActiveParameters: %v", err)
+	}
+	codes := map[string]bool{}
+	for _, p := range got {
+		codes[p.ParamCode] = true
+	}
+	if codes["EXCLUDED-AOD"] {
+		t.Errorf("excluded parameter reappeared in active set; got codes: %v", codes)
+	}
+	if !codes["RAW-AOD"] || !codes["MATCHED-AOD"] {
+		t.Errorf("healthy parameters dropped from active set; got codes: %v", codes)
+	}
+	if codes["EXPIRED-AOD"] || codes["MISMATCH-AOD"] {
+		t.Errorf("stale parameters leaked into active set; got codes: %v", codes)
+	}
+}
+
 func TestEdgePairUniqueAndSnapshotFreezeIdempotent(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "store.db"))
 	if err != nil {

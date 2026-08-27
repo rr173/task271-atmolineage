@@ -76,12 +76,13 @@ func (s *ParameterStore) ListParameters(status string) ([]*model.AtmosParameter,
 
 // ListActiveParameters 列出给定时刻仍有效、未被排除且未被判定
 // 空间不符的参数。spatial_mismatch 表示参数相对批次范围不相交，
-// 不再参与任何条带的候选匹配。
+// 不再参与任何条带的候选匹配。excluded 参数已被人工隔离，
+// 即使仍在有效期内也不得重新进入候选集，否则隔离会在重跑追溯后失效。
 func (s *ParameterStore) ListActiveParameters(at int64) ([]*model.AtmosParameter, error) {
 	rows, err := s.db.sql.Query(`
 		SELECT `+paramCols+` FROM atmos_parameters
-		WHERE status NOT IN (?, ?) AND valid_from <= ? AND valid_to >= ?`,
-		model.ParamExpired, model.ParamSpatialMismatch, at, at)
+		WHERE status NOT IN (?, ?, ?) AND valid_from <= ? AND valid_to >= ?`,
+		model.ParamExpired, model.ParamSpatialMismatch, model.ParamExcluded, at, at)
 	if err != nil {
 		return nil, err
 	}
