@@ -39,20 +39,20 @@ func (lp *LinearPropagator) BuildItems(params []*model.AtmosParameter) []Item {
 }
 
 // toItems 把值切片转为指针切片供模型层合成使用。
-var itemScratch []*model.UncertaintyItem
-
+// 每次调用分配独立切片，避免复用包级 scratch 导致
+// 不同条带的传播结果共享底层数组。
 func toItems(items []Item) []*model.UncertaintyItem {
-	itemScratch = itemScratch[:0]
+	out := make([]*model.UncertaintyItem, 0, len(items))
 	for _, it := range items {
 		v := it
-		itemScratch = append(itemScratch, &model.UncertaintyItem{
+		out = append(out, &model.UncertaintyItem{
 			ParamType:        v.ParamType,
 			Sensitivity:      v.Sensitivity,
 			ParamUncertainty: v.ParamUncertainty,
 			Contribution:     v.Contribution,
 		})
 	}
-	return itemScratch
+	return out
 }
 
 // Total 合成总不确定度：sqrt(Σ(s·u)²) + 传感器/模型基准。

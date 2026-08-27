@@ -50,9 +50,10 @@ type Breakdown struct {
 	TotalContribution float64 `json:"total_contribution"`
 }
 
-var breakdownScratch []Breakdown
-
 // BreakDownByType 将误差项按参数类型聚合。
+// 每次调用返回独立分配的切片，使各条带报告互不干扰——
+// 早期实现复用包级 scratch 切片，导致后一条带的分解结果
+// 覆盖前一条带报告的内存，两条报告共用一块底层数组。
 func BreakDownByType(items []*UncertaintyItem) []Breakdown {
 	by := map[string]*Breakdown{}
 	order := []string{}
@@ -69,11 +70,11 @@ func BreakDownByType(items []*UncertaintyItem) []Breakdown {
 		b.Count++
 		b.TotalContribution += it.Contribution
 	}
-	breakdownScratch = breakdownScratch[:0]
+	out := make([]Breakdown, 0, len(order))
 	for _, t := range order {
-		breakdownScratch = append(breakdownScratch, *by[t])
+		out = append(out, *by[t])
 	}
-	return breakdownScratch
+	return out
 }
 
 // sqrt 使用牛顿迭代计算平方根，避免引入 math 包在全文件中的依赖噪音。

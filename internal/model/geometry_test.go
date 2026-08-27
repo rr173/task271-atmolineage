@@ -77,3 +77,39 @@ func TestTotalUncertaintyEmpty(t *testing.T) {
 		t.Errorf("baseline total = %v, want %v", total, expected)
 	}
 }
+
+// TestBreakDownByTypeLifetime 验证两次分解结果各自拥有独立内存：
+// 生成第二条带的分解后，第一条带切片的内容不应被改写。
+// 复现旧实现复用包级 scratch 导致“两份报告共用一块内存”的缺陷。
+func TestBreakDownByTypeLifetime(t *testing.T) {
+	aerosol := []*UncertaintyItem{
+		{ParamType: ParamTypeAOD, Contribution: 0.009},
+		{ParamType: ParamTypeAOD, Contribution: 0.005},
+		{ParamType: ParamTypeWV, Contribution: 0.0012},
+	}
+	waterVapor := []*UncertaintyItem{
+		{ParamType: ParamTypeWV, Contribution: 0.0012},
+	}
+
+	first := BreakDownByType(aerosol)
+	// 在两次分解之间抓取首条带的内容快照
+	wantAOD := Breakdown{ParamType: ParamTypeAOD, Count: 2, TotalContribution: 0.014}
+	wantWV := Breakdown{ParamType: ParamTypeWV, Count: 1, TotalContribution: 0.0012}
+
+	// 生成第二条带的分解——旧实现会改写 first 的底层数组
+	_ = BreakDownByType(waterVapor)
+
+	if len(first) != 2 {
+		t.Fatalf("first breakdown groups = %d, want 2 (got mutated?)", len(first))
+	}
+	byType := map[string]Breakdown{}
+	for _, b := range first {
+		byType[b.ParamType] = b
+	}
+	if a := byType[ParamTypeAOD]; a.Count != wantAOD.Count || abs(a.TotalContribution-wantAOD.TotalContribution) > 1e-9 {
+		t.Errorf("first aod breakdown mutated after second call = %+v, want %+v", a, wantAOD)
+	}
+	if w := byType[ParamTypeWV]; w.Count != wantWV.Count || abs(w.TotalContribution-wantWV.TotalContribution) > 1e-9 {
+		t.Errorf("first wv breakdown mutated after second call = %+v, want %+v", w, wantWV)
+	}
+}
